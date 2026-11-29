@@ -4,6 +4,7 @@ Bugs addressed in this release:
 
 * [#356](../../issues/356) deprecate Generic and Wrapper taking "raw" window
 * [#366](../../issues/366) We should use wxWindow::NewControlId() to allocate new IDs in menu and other places
+* [#380](../../issues/380) MSVC and modules encounter a compile error when the hand-rolled noarg_callable_impl is used instead of std::is_invocable_v
 
 
 Other changes:
