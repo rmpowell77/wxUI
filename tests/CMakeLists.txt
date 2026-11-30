@@ -48,3 +48,35 @@ target_link_libraries(
   wxUI::wxUI
 )
 
+if(DEFINED WXUI_COMPAT_CONFIGURATION)
+  if(NOT WXUI_FETCH_WXWIDGETS)
+    message(FATAL_ERROR "Compatibility configurations require WXUI_FETCH_WXWIDGETS")
+  endif()
+
+  add_executable(wxUI_CompatConfig wxUI_CompatConfig.cpp)
+  target_link_libraries(wxUI_CompatConfig PRIVATE wx::core)
+
+  if(WXUI_COMPAT_CONFIGURATION STREQUAL "stl-32")
+    target_compile_definitions(wxUI_CompatConfig PRIVATE WXUI_EXPECT_STL_32)
+  elseif(WXUI_COMPAT_CONFIGURATION STREQUAL "std-33")
+    target_compile_definitions(wxUI_CompatConfig PRIVATE WXUI_EXPECT_STD_33)
+  elseif(WXUI_COMPAT_CONFIGURATION STREQUAL "utf8")
+    target_compile_definitions(wxUI_CompatConfig PRIVATE WXUI_EXPECT_UTF8)
+  elseif(NOT WXUI_COMPAT_CONFIGURATION STREQUAL "default"
+         AND NOT WXUI_COMPAT_CONFIGURATION STREQUAL "windows-shared")
+    message(FATAL_ERROR "Unknown compatibility configuration: ${WXUI_COMPAT_CONFIGURATION}")
+  endif()
+
+  get_target_property(wx_core_type wx::core TYPE)
+  if(WXUI_COMPAT_CONFIGURATION STREQUAL "windows-shared")
+    if(NOT wx_core_type STREQUAL "SHARED_LIBRARY")
+      message(FATAL_ERROR "Expected shared wxWidgets, got ${wx_core_type}")
+    endif()
+    file(GENERATE OUTPUT "${CMAKE_BINARY_DIR}/wxwidgets-runtime-dir-$<CONFIG>.txt"
+         CONTENT "$<TARGET_FILE_DIR:wx::core>")
+  elseif(NOT wx_core_type STREQUAL "STATIC_LIBRARY")
+    message(FATAL_ERROR "Expected static wxWidgets, got ${wx_core_type}")
+  endif()
+  message(STATUS "Compatibility configuration ${WXUI_COMPAT_CONFIGURATION}: wx::core is ${wx_core_type}")
+  add_test(NAME wxWidgetsConfiguration COMMAND wxUI_CompatConfig)
+endif()

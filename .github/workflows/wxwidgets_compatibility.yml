@@ -46,11 +46,13 @@ jobs:
 
       - name: Read wxWidgets versions from config file
         id: get-versions
+        env:
+          INPUT_VERSIONS: ${{ github.event.inputs.wxwidgets_versions }}
         run: |
           # Check if manual versions were provided via workflow_dispatch
-          if [ -n "${{ github.event.inputs.wxwidgets_versions }}" ]; then
+          if [ -n "$INPUT_VERSIONS" ]; then
             echo "Using manually specified versions from workflow input"
-            VERSIONS="${{ github.event.inputs.wxwidgets_versions }}"
+            VERSIONS="$INPUT_VERSIONS"
           else
             echo "Reading versions from .github/wxwidgets-versions.txt"
             # Read versions from .github/wxwidgets-versions.txt
@@ -61,7 +63,7 @@ jobs:
           echo "wxWidgets versions to test: $VERSIONS"
           
           # Convert to JSON array for matrix
-          JSON_VERSIONS=$(echo "$VERSIONS" | jq -R -c 'split(",")')
+          JSON_VERSIONS=$(echo "$VERSIONS" | jq -R -c 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | unique')
           
           echo "versions=$JSON_VERSIONS" >> $GITHUB_OUTPUT
           echo "Testing matrix:"
@@ -74,6 +76,7 @@ jobs:
     with:
       wxwidgets_versions: ${{ needs.matrix-setup.outputs.versions }}
       workflow_name: 'wxWidgets Compatibility Matrix'
+      configuration_variants: true
 
   generate-report:
     name: Generate Compatibility Report
@@ -177,6 +180,7 @@ jobs:
                 <tr>
                   <th>wxWidgets Version</th>
                   <th>Platform</th>
+                  <th>Configuration</th>
                   <th>Status</th>
                   <th>Timestamp</th>
                 </tr>
@@ -198,12 +202,13 @@ jobs:
               
               results.forEach(result => {
                 const row = tbody.insertRow();
-                row.innerHTML = \`
-                  <td>\${result.wxwidgets_version}</td>
-                  <td>\${result.platform}</td>
-                  <td class="status-\${result.status}">\${result.status.toUpperCase()}</td>
-                  <td>\${result.timestamp}</td>
-                \`;
+                row.innerHTML = `
+                  <td>${result.wxwidgets_version}</td>
+                  <td>${result.platform}</td>
+                  <td>${result.configuration}</td>
+                  <td class="status-${result.status}">${result.status.toUpperCase()}</td>
+                  <td>${result.timestamp}</td>
+                `;
               });
             </script>
           </body>
@@ -238,12 +243,13 @@ jobs:
           echo "" >> $GITHUB_STEP_SUMMARY
           
           # Parse results and create markdown table
-          echo "| wxWidgets Version | Platform | Status |" >> $GITHUB_STEP_SUMMARY
-          echo "|------------------|----------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| wxWidgets Version | Platform | Configuration | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|------------------|----------|---------------|--------|" >> $GITHUB_STEP_SUMMARY
           
           find ${{ github.workspace }}/all-test-results -name "result.json" | while read file; do
             WX_VER=$(jq -r '.wxwidgets_version' "$file")
             PLATFORM=$(jq -r '.platform' "$file")
+            CONFIGURATION=$(jq -r '.configuration' "$file")
             STATUS=$(jq -r '.status' "$file")
             
             if [ "$STATUS" = "success" ]; then
@@ -252,7 +258,7 @@ jobs:
               STATUS_ICON="❌"
             fi
             
-            echo "| $WX_VER | $PLATFORM | $STATUS_ICON $STATUS |" >> $GITHUB_STEP_SUMMARY
+            echo "| $WX_VER | $PLATFORM | $CONFIGURATION | $STATUS_ICON $STATUS |" >> $GITHUB_STEP_SUMMARY
           done
           
           echo "" >> $GITHUB_STEP_SUMMARY

@@ -8,7 +8,7 @@ on:
   workflow_call:
     inputs:
       wxwidgets_versions:
-        description: 'Comma-separated list of wxWidgets versions to test'
+        description: 'JSON array of wxWidgets tags to test'
         required: true
         type: string
       os:
@@ -21,6 +21,11 @@ on:
         required: false
         type: string
         default: 'Compatibility Test'
+      configuration_variants:
+        description: 'Include selected non-default wxWidgets configurations'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   generate-matrix:
@@ -30,16 +35,16 @@ jobs:
     steps:
       - name: Generate matrix
         id: set-matrix
+        env:
+          WXWIDGETS_VERSIONS: ${{ inputs.wxwidgets_versions }}
+          OS_LIST: ${{ inputs.os }}
+          CONFIGURATION_VARIANTS: ${{ inputs.configuration_variants }}
         run: |
-          # Parse inputs
-          wxwidgets_versions='${{ inputs.wxwidgets_versions }}'
-          os_list='${{ inputs.os }}'
-          
-          # Build matrix JSON
+          set -euo pipefail
           matrix='{"include":[]}'
           
-          for wx_version in $(echo "$wxwidgets_versions" | jq -r '.[]'); do
-            for os_name in $(echo "$os_list" | jq -r '.[]'); do
+          for wx_version in $(echo "$WXWIDGETS_VERSIONS" | jq -er '. | unique | .[]'); do
+            for os_name in $(echo "$OS_LIST" | jq -er '. | unique | .[]'); do
               case "$os_name" in
                 ubuntu)
                   os="ubuntu-latest"
@@ -53,11 +58,39 @@ jobs:
                   os="windows-latest"
                   name="Windows MSVC"
                   ;;
+                *)
+                  echo "Unsupported OS: $os_name" >&2
+                  exit 1
+                  ;;
               esac
               
               matrix=$(echo "$matrix" | jq -c --arg wx "$wx_version" --arg os "$os" --arg name "$name" \
-                '.include += [{"wxwidgets-version": $wx, "os": $os, "name": $name, "build_type": "Release"}]')
+                '.include += [{"wxwidgets-version": $wx, "os": $os, "name": $name, "build_type": "Release", "configuration": "default"}]')
             done
+            if [ "$CONFIGURATION_VARIANTS" = "true" ]; then
+              case "$wx_version" in
+                v3.2.*)
+                  variants="stl-32 utf8"
+                  ;;
+                v3.3.*)
+                  variants="std-33 utf8 windows-shared"
+                  ;;
+                *)
+                  variants=""
+                  ;;
+              esac
+              for variant in $variants; do
+                if [ "$variant" = "windows-shared" ]; then
+                  os="windows-latest"
+                  name="Windows MSVC"
+                else
+                  os="ubuntu-latest"
+                  name="Ubuntu GCC"
+                fi
+                matrix=$(echo "$matrix" | jq -c --arg wx "$wx_version" --arg os "$os" --arg name "$name" --arg variant "$variant" \
+                  '.include += [{"wxwidgets-version": $wx, "os": $os, "name": $name, "build_type": "Release", "configuration": $variant}]')
+              done
+            fi
           done
           
           # Output as compact JSON (single line) - ensure proper escaping
@@ -67,7 +100,7 @@ jobs:
   
   compatibility-test:
     needs: generate-matrix
-    name: ${{ matrix.name }} - ${{ matrix.wxwidgets-version }}
+    name: ${{ matrix.name }} - ${{ matrix.wxwidgets-version }} - ${{ matrix.configuration }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     strategy:
@@ -100,18 +133,27 @@ jobs:
           echo "Visual Studio environment:"
           where cl
 
-      - name: Cache wxWidgets build
-        id: cache-wxwidgets
-        uses: actions/cache@v4
-        with:
-          path: ${{ github.workspace }}/wxwidgets-install
-          key: wxwidgets-${{ matrix.os }}-${{ matrix.wxwidgets-version }}-${{ matrix.build_type }}-v2
-          restore-keys: |
-            wxwidgets-${{ matrix.os }}-${{ matrix.wxwidgets-version }}-
-
       - name: Configure CMake
+        shell: bash
+        env:
+          CONFIGURATION: ${{ matrix.configuration }}
+          WX_VERSION: ${{ matrix.wxwidgets-version }}
         run: |
-          cmake -B "${{ github.workspace }}/build" -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} -DWXUI_WITH_TESTS=ON -DWXUI_WITH_EXAMPLE=ON -DWXUI_FETCH_WXWIDGETS=ON -DWXUI_WXWIDGETS_GIT_TAG="${{ matrix.wxwidgets-version }}" -DCMAKE_INSTALL_PREFIX="${{ github.workspace }}/wxwidgets-install"
+          set -euo pipefail
+          options=()
+          case "$CONFIGURATION" in
+            default) ;;
+            stl-32) options+=(-DwxUSE_STL=ON) ;;
+            std-33) options+=(-DwxUSE_STD_CONTAINERS=OFF -DwxUSE_STD_STRING_CONV_IN_WXSTRING=ON) ;;
+            utf8) options+=(-DwxUSE_UNICODE_UTF8=ON -DwxUSE_UTF8_LOCALE_ONLY=ON) ;;
+            windows-shared) options+=(-DwxBUILD_SHARED=ON) ;;
+            *) echo "Unknown configuration: $CONFIGURATION" >&2; exit 1 ;;
+          esac
+          cmake -B "${{ github.workspace }}/build" \
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} \
+            -DWXUI_WITH_TESTS=ON -DWXUI_WITH_EXAMPLE=ON \
+            -DWXUI_FETCH_WXWIDGETS=ON -DWXUI_WXWIDGETS_GIT_TAG="$WX_VERSION" \
+            -DWXUI_COMPAT_CONFIGURATION="$CONFIGURATION" "${options[@]}"
 
       - name: Build
         run: |
@@ -127,11 +169,19 @@ jobs:
 
       - name: Run tests
         run: |
+          set -euo pipefail
           if [ "$RUNNER_OS" == "Linux" ]; then
+            xvfb-run -a ctest --test-dir "${{ github.workspace }}/build" -C ${{ matrix.build_type }} -R '^wxWidgetsConfiguration$' --verbose --no-tests=error
             xvfb-run -a ctest --test-dir "${{ github.workspace }}/build" -C ${{ matrix.build_type }} --output-on-failure
           elif [ "$RUNNER_OS" == "Windows" ]; then
+            if [ "${{ matrix.configuration }}" = "windows-shared" ]; then
+              wx_dll_dir=$(cat "${{ github.workspace }}/build/wxwidgets-runtime-dir-${{ matrix.build_type }}.txt")
+              export PATH="$(cygpath -u "$wx_dll_dir"):$PATH"
+            fi
+            ctest --test-dir "${{ github.workspace }}/build" -C ${{ matrix.build_type }} -R '^wxWidgetsConfiguration$' --verbose --no-tests=error
             cd "${{ github.workspace }}/build" && ctest -C ${{ matrix.build_type }} --output-on-failure --timeout 30
           else
+            ctest --test-dir "${{ github.workspace }}/build" -C ${{ matrix.build_type }} -R '^wxWidgetsConfiguration$' --verbose --no-tests=error
             ctest --test-dir "${{ github.workspace }}/build" -C ${{ matrix.build_type }} --output-on-failure
           fi
         shell: bash
@@ -164,6 +214,7 @@ jobs:
             "platform": "${{ matrix.name }}",
             "os": "${{ matrix.os }}",
             "build_type": "${{ matrix.build_type }}",
+            "configuration": "${{ matrix.configuration }}",
             "status": "${{ job.status }}",
             "timestamp": "$(date -u +%Y-%m-%dT%H:%M:%SZ)",
             "workflow": "${{ inputs.workflow_name }}"
@@ -177,7 +228,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-results-${{ matrix.os }}-${{ matrix.wxwidgets-version }}
+          name: test-results-${{ matrix.os }}-${{ matrix.wxwidgets-version }}-${{ matrix.configuration }}
           path: ${{ github.workspace }}/test-reports/
           retention-days: 90
 

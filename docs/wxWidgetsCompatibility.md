@@ -20,16 +20,33 @@ The compatibility matrix runs:
 - **On every tagged release** (tags matching `v*`)
 - **Weekly** (every Monday at 00:00 UTC)
 - **On demand** via manual workflow dispatch
-- **On test branches** named `test-compat-*`
 
-### Testing Schedule
+The individual version/platform workflows also run on `test-compat-*` branches.
 
-The compatibility matrix runs:
+### Configuration Coverage
 
-- **On every tagged release** (tags matching `v*`)
-- **Weekly** (every Monday at 00:00 UTC)
-- **On demand** via manual workflow dispatch
-- **On test branches** named `test-compat-*`
+The main matrix builds wxWidgets from source in Release mode, using its default
+settings and static libraries on each platform. In addition, for each selected
+matching version it runs these targeted configurations:
+
+| Version | Platform | Configuration | wxWidgets options |
+|---|---|---|---|
+| 3.2.x | Linux | `stl-32` | `wxUSE_STL=ON` |
+| 3.3.x | Linux | `std-33` | `wxUSE_STD_CONTAINERS=OFF`, `wxUSE_STD_STRING_CONV_IN_WXSTRING=ON` |
+| 3.2.x and 3.3.x | Linux | `utf8` | `wxUSE_UNICODE_UTF8=ON`, `wxUSE_UTF8_LOCALE_ONLY=ON` |
+| 3.3.x | Windows | `windows-shared` | `wxBUILD_SHARED=ON` |
+
+These are additional cases, not a Cartesian product. Version-family variants
+are selected for tags beginning with `v3.2.` or `v3.3.`; manually supplied
+branches and other tags receive baseline testing only. The version/platform
+badge workflows run the baseline only. CI checks the effective wxWidgets
+settings and library type and includes the configuration in test reports.
+Existing non-ASCII widget tests run in every configuration.
+
+Normal pull-request CI uses the pinned vcpkg port instead. Its standard-container
+and string-conversion settings can be changed through custom triplets, but
+other wxWidgets options may require an overlay port. The source-build matrix
+avoids maintaining an overlay solely for these checks.
 
 ## Testing Locally (For Developers)
 
@@ -60,6 +77,27 @@ cmake -B build-master \
 cmake --build build-master
 ```
 
+### Test a Configuration Variant
+
+For example, to exercise UTF-8 internal strings with wxWidgets 3.2 on Linux:
+
+```bash
+cmake -B build-wx32-utf8 \
+  -DWXUI_FETCH_WXWIDGETS=ON \
+  -DWXUI_WXWIDGETS_GIT_TAG=v3.2.10 \
+  -DWXUI_WITH_TESTS=ON \
+  -DWXUI_COMPAT_CONFIGURATION=utf8 \
+  -DwxUSE_UNICODE_UTF8=ON \
+  -DwxUSE_UTF8_LOCALE_ONLY=ON
+cmake --build build-wx32-utf8
+xvfb-run -a ctest --test-dir build-wx32-utf8 --output-on-failure
+```
+
+`WXUI_COMPAT_CONFIGURATION` enables the CI assertions; it does not set the
+wxWidgets options itself. Use a fresh build directory for each configuration.
+The `windows-shared` case also requires the wxWidgets DLL directory on `PATH`
+when running the tests.
+
 ### Normal Development (vcpkg)
 
 By default, wxUI uses vcpkg to manage dependencies:
@@ -79,7 +117,8 @@ This uses whatever wxWidgets version is specified in `vcpkg.json`.
 | Option | Description | Default |
 |--------------|-------------|---------|
 | `WXUI_FETCH_WXWIDGETS` | Use FetchContent instead of find_package | `OFF` |
-| `WXUI_WXWIDGETS_GIT_TAG` | wxWidgets git tag/hash to fetch | `v3.2.6` |
+| `WXUI_WXWIDGETS_GIT_TAG` | wxWidgets git tag/hash to fetch | `v3.3.2` |
+| `WXUI_COMPAT_CONFIGURATION` | Enable configuration assertions: `default`, `stl-32`, `std-33`, `utf8`, or `windows-shared` | Unset |
 | `WXUI_WITH_TESTS` | Build tests | `ON` (if top-level) |
 | `WXUI_WITH_EXAMPLE` | Build examples | `ON` (if top-level) |
 
@@ -153,8 +192,8 @@ The compatibility testing uses a **reusable workflow** architecture:
 
 - **[`wxwidgets_compat_reusable.yml`](../.github/workflows/wxwidgets_compat_reusable.yml)** - Core test logic (reusable)
 - **[`wxwidgets_compatibility.yml`](../.github/workflows/wxwidgets_compatibility.yml)** - Comprehensive testing (all versions)
-- **[`wxwidgets_3.2_compat.yml`](../.github/workflows/wxwidgets_3.2_compat.yml)** - 3.2.x specific testing (for badge)
-- **[`wxwidgets_3.3_compat.yml`](../.github/workflows/wxwidgets_3.3_compat.yml)** - 3.3.x testing (when released)
+- **`wxwidgets_3.2_<platform>_compat.yml`** - 3.2.x platform-specific testing (for badges)
+- **`wxwidgets_3.3_<platform>_compat.yml`** - 3.3.x platform-specific testing (for badges)
 
 **Benefits:**
 - ✅ No code duplication - all workflows use the same test logic
